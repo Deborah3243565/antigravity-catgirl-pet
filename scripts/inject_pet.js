@@ -5224,7 +5224,7 @@ async function main() {
                   const allGroups = response?.response?.groups || [];
                   const parsed = allGroups.map(g => {
                     const gId = classifyGroupId(g);
-                    const buckets = Array.isArray(g.buckets) ? g.buckets.map(b => {
+                    const rawBuckets = Array.isArray(g.buckets) ? g.buckets.map(b => {
                       const rawVal = b.remaining?.case === 'remainingFraction' ? b.remaining.value : b.remaining?.value;
                       const pctOne = (typeof rawVal === 'number' && Number.isFinite(rawVal)) ? (Math.round(rawVal * 1000) / 10) : null;
                       const pctDisplay = pctOne !== null ? ((pctOne % 1 === 0 ? pctOne.toFixed(0) : pctOne.toFixed(1)) + '%') : '--';
@@ -5235,16 +5235,36 @@ async function main() {
                         bucketId: b.bucketId || '',
                         window: is5h ? '5h' : (isWeekly ? 'weekly' : (b.window || '')),
                         displayName: b.displayName || (is5h ? '5h limit' : 'Weekly limit'),
+                        description: b.description || '',
+                        disabled: Boolean(b.disabled),
                         pctNum: pctOne,
                         pctDisplay,
                         countdown: countStr
                       };
                     }) : [];
+                    const weeklyBucket = rawBuckets.find(b => b.window === 'weekly');
+                    const isWeeklyExhausted = Boolean(weeklyBucket && typeof weeklyBucket.pctNum === 'number' && weeklyBucket.pctNum <= 0);
+                    const buckets = rawBuckets.map(b => {
+                      const blockedByWeekly = (b.window === '5h' && isWeeklyExhausted);
+                      if (blockedByWeekly || b.disabled) {
+                        return {
+                          ...b,
+                          disabled: true,
+                          blockedByWeekly,
+                          rawPctNum: b.pctNum,
+                          pctNum: 0,
+                          pctDisplay: '0%',
+                          countdown: (b.countdown && b.countdown !== '--:--') ? b.countdown : (weeklyBucket?.countdown || '--:--')
+                        };
+                      }
+                      return { ...b, blockedByWeekly: false };
+                    });
                     return {
                       groupId: gId,
                       displayName: g.displayName || 'Model Pool',
                       description: g.description || '',
                       isArgon: gId === 'gemini-argon-wtu',
+                      isWeeklyExhausted,
                       buckets
                     };
                   });
@@ -5271,10 +5291,13 @@ async function main() {
                 if (!matchedGroup && allGroups.length > 0) matchedGroup = allGroups[0];
                 if (matchedGroup) {
                   let f5 = null, wk = null, f5Time = '--:--', wkTime = '--:--';
+                  let fiveDisabled = false, blockedByWeekly = Boolean(matchedGroup.isWeeklyExhausted);
                   for (const b of matchedGroup.buckets) {
                     if (b.window === '5h') {
                       f5 = b.pctDisplay;
                       f5Time = b.countdown;
+                      fiveDisabled = Boolean(b.disabled);
+                      if (b.blockedByWeekly) blockedByWeekly = true;
                     } else if (b.window === 'weekly') {
                       wk = b.pctDisplay;
                       wkTime = b.countdown;
@@ -5285,6 +5308,8 @@ async function main() {
                     weekly: wk,
                     fiveTime: f5Time,
                     weekTime: wkTime,
+                    fiveDisabled,
+                    blockedByWeekly,
                     groupDisplayName: matchedGroup.displayName
                   };
                   hostQuotaCache.data = resData;
@@ -5340,9 +5365,18 @@ async function main() {
               const ctxDisplayWithLimit = cleanCtxTok + ' / ' + ctxLimitLabel;
 
               const fiveNum = parseFloat(data.fiveBalance);
+              const weekNum = parseFloat(data.weekBalance);
+              const isWeeklyZero = Boolean(data.blockedByWeekly) || (!isNaN(weekNum) && weekNum <= 0);
+              const effFiveNum = (isWeeklyZero || data.fiveDisabled) ? 0 : fiveNum;
+              const minQuotaNum = (!isNaN(effFiveNum) && !isNaN(weekNum))
+                ? Math.min(effFiveNum, weekNum)
+                : (!isNaN(effFiveNum) ? effFiveNum : weekNum);
+
               let quotaText = '5h --';
-              if (!isNaN(fiveNum)) {
-                quotaText = '5h ' + Math.round(fiveNum) + '%';
+              if (isWeeklyZero) {
+                quotaText = '周 0%';
+              } else if (!isNaN(effFiveNum)) {
+                quotaText = '5h ' + Math.round(effFiveNum) + '%';
               } else if (data.fiveBalance && data.fiveBalance !== '--') {
                 quotaText = data.fiveBalance;
               } else if (data.weekBalance && data.weekBalance !== '--') {
@@ -5381,11 +5415,11 @@ async function main() {
               const pillQuotaBadge = document.getElementById('live-pill-quota-badge');
               if (pillQuotaBadge) {
                 pillQuotaBadge.textContent = quotaText;
-                if (!isNaN(fiveNum) && fiveNum <= 10) {
+                if (isWeeklyZero || (!isNaN(minQuotaNum) && minQuotaNum <= 10)) {
                   pillQuotaBadge.style.background = '#fef2f2';
                   pillQuotaBadge.style.color = '#dc2626';
                   pillQuotaBadge.style.borderColor = '#fecaca';
-                } else if (!isNaN(fiveNum) && fiveNum <= 30) {
+                } else if (!isNaN(minQuotaNum) && minQuotaNum <= 30) {
                   pillQuotaBadge.style.background = '#fffbeb';
                   pillQuotaBadge.style.color = '#d97706';
                   pillQuotaBadge.style.borderColor = '#fde68a';
@@ -5403,9 +5437,9 @@ async function main() {
               }
 
               if (tokenDotEl) {
-                if (ctxPct >= 80 || (!isNaN(fiveNum) && fiveNum <= 10)) {
+                if (ctxPct >= 80 || isWeeklyZero || (!isNaN(minQuotaNum) && minQuotaNum <= 10)) {
                   tokenDotEl.style.background = '#dc2626';
-                } else if (ctxPct >= 60 || (!isNaN(fiveNum) && fiveNum <= 30)) {
+                } else if (ctxPct >= 60 || (!isNaN(minQuotaNum) && minQuotaNum <= 30)) {
                   tokenDotEl.style.background = '#d97706';
                 } else {
                   tokenDotEl.style.background = '#16a34a';
@@ -5444,16 +5478,21 @@ async function main() {
 
               if (hudQuotaGroupName) hudQuotaGroupName.textContent = quotaGroup;
 
-              if (hudFiveVal) hudFiveVal.textContent = data.fiveBalance;
+              if (hudFiveVal) {
+                hudFiveVal.textContent = isWeeklyZero ? '0% (周额度耗尽)' : (data.fiveDisabled ? '已暂停' : data.fiveBalance);
+              }
               if (hudFiveBar) {
-                if (data.fiveBalance === '随周额度' || data.fiveBalance === '不限') {
+                if (isWeeklyZero || data.fiveDisabled) {
+                  hudFiveBar.style.width = '0%';
+                  hudFiveBar.style.background = '#e5484d';
+                } else if (data.fiveBalance === '随周额度' || data.fiveBalance === '不限') {
                   hudFiveBar.style.width = '100%';
                   hudFiveBar.style.background = '#38bdf8';
                 } else {
                   hudFiveBar.style.width = data.fiveBalance.includes('%') ? data.fiveBalance : '100%';
-                  if (!isNaN(fiveNum)) {
-                    if (fiveNum <= 10) hudFiveBar.style.background = '#e5484d';
-                    else if (fiveNum <= 30) hudFiveBar.style.background = '#e5a93c';
+                  if (!isNaN(effFiveNum)) {
+                    if (effFiveNum <= 10) hudFiveBar.style.background = '#e5484d';
+                    else if (effFiveNum <= 30) hudFiveBar.style.background = '#e5a93c';
                     else hudFiveBar.style.background = '#4cc38a';
                   }
                 }
@@ -5463,7 +5502,6 @@ async function main() {
               if (hudWeekVal) hudWeekVal.textContent = data.weekBalance;
               if (hudWeekBar) {
                 hudWeekBar.style.width = data.weekBalance.includes('%') ? data.weekBalance : '100%';
-                const weekNum = parseFloat(data.weekBalance);
                 if (!isNaN(weekNum)) {
                   if (weekNum <= 10) hudWeekBar.style.background = '#e5484d';
                   else if (weekNum <= 30) hudWeekBar.style.background = '#e5a93c';
@@ -5495,10 +5533,13 @@ async function main() {
               }
 
               if (hudQuotaStatus) {
-                if (!isNaN(fiveNum) && fiveNum <= 15) {
+                if (isWeeklyZero) {
+                  hudQuotaStatus.textContent = '周额度耗尽';
+                  hudQuotaStatus.style.color = '#e5484d';
+                } else if (!isNaN(minQuotaNum) && minQuotaNum <= 15) {
                   hudQuotaStatus.textContent = '额度紧张';
                   hudQuotaStatus.style.color = '#e5484d';
-                } else if (!isNaN(fiveNum) && fiveNum <= 30) {
+                } else if (!isNaN(minQuotaNum) && minQuotaNum <= 30) {
                   hudQuotaStatus.textContent = '额度偏低';
                   hudQuotaStatus.style.color = '#e5a93c';
                 } else {
@@ -5689,12 +5730,16 @@ async function main() {
                 let realWeek = '--';
                 let fiveCount = '--:--';
                 let weekCount = '--:--';
+                let fiveDisabled = false;
+                let blockedByWeekly = false;
                 let displayGroupName = quotaMeta.badgeName;
 
                 try {
                   const fiberQuota = await fetchHostQuotaFromFiber(targetQuotaGroupId, force);
                   if (fiberQuota) {
                     displayGroupName = fiberQuota.groupDisplayName || displayGroupName;
+                    fiveDisabled = Boolean(fiberQuota.fiveDisabled);
+                    blockedByWeekly = Boolean(fiberQuota.blockedByWeekly);
                     if (targetQuotaGroupId === 'gemini-argon-wtu' && !fiberQuota.fiveHour) {
                       realFive = '随周额度';
                       fiveCount = '无单独限制';
@@ -5751,6 +5796,8 @@ async function main() {
                   contextModel: quotaMeta.tag || activeModel,
                   fiveBalance: realFive,
                   fiveCountdown: fiveCount,
+                  fiveDisabled,
+                  blockedByWeekly,
                   weekBalance: realWeek,
                   weekCountdown: weekCount,
                   today,
@@ -6291,22 +6338,27 @@ async function main() {
                 const cardsHtml = groups.map(g => {
                   const isActivePool = g.groupId === activeGroupId;
                   const rowsHtml = (g.buckets || []).map(b => {
-                    const pct = (typeof b.pctNum === 'number') ? Math.max(0, Math.min(100, b.pctNum)) : 0;
-                    const color = pct <= 15 ? '#f43f5e' : (pct <= 35 ? '#f59e0b' : '#22c55e');
+                    const isBlocked = Boolean(b.blockedByWeekly);
+                    const isDisabled = Boolean(b.disabled) || isBlocked;
+                    const pct = isDisabled ? 0 : ((typeof b.pctNum === 'number') ? Math.max(0, Math.min(100, b.pctNum)) : 0);
+                    const color = isBlocked ? '#f43f5e' : (isDisabled ? 'var(--cg-text-muted)' : (pct <= 15 ? '#f43f5e' : (pct <= 35 ? '#f59e0b' : '#22c55e')));
                     const r = 13;
                     const circ = 2 * Math.PI * r;
                     const dashOffset = circ * (1 - pct / 100);
                     const winLabel = b.window === 'weekly' ? t('每周额度 (Weekly limit)', 'Weekly limit') : (b.window === '5h' ? t('5小时额度 (5h limit)', '5h limit') : b.displayName);
                     const resetPrefix = t('重置时间：', 'Resets in ');
-                    return '<div class="cg-quota-row">' +
+                    const statusText = isBlocked
+                      ? t('0% (受周额度限制)', '0% (Weekly 0%)')
+                      : (isDisabled ? t('已暂停', 'Paused') : (Math.round(pct) + '% ' + t('剩余', 'left')));
+                    return '<div class="cg-quota-row" style="' + (isDisabled ? 'opacity:0.78;' : '') + '">' +
                       '<div>' +
-                        '<div style="font-size:12px;font-weight:600;color:#e2e8f0;">' + winLabel + '</div>' +
-                        '<div style="font-size:10.5px;color:#94a3b8;margin-top:2px;">' + resetPrefix + (b.countdown || '--') + '</div>' +
+                        '<div style="font-size:12px;font-weight:600;color:var(--cg-text);">' + winLabel + '</div>' +
+                        '<div style="font-size:10.5px;color:var(--cg-text-muted);margin-top:2px;">' + resetPrefix + (b.countdown || '--') + '</div>' +
                       '</div>' +
                       '<div class="cg-quota-ring-wrap">' +
-                        '<span style="font-size:12.5px;font-weight:700;color:' + color + ';">' + Math.round(pct) + '% ' + t('剩余', 'left') + '</span>' +
+                        '<span style="font-size:12.5px;font-weight:700;color:' + color + ';">' + statusText + '</span>' +
                         '<svg width="34" height="34" viewBox="0 0 34 34" style="transform:rotate(-90deg);">' +
-                          '<circle cx="17" cy="17" r="' + r + '" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="3.2"></circle>' +
+                          '<circle cx="17" cy="17" r="' + r + '" fill="none" stroke="var(--cg-track-bg)" stroke-width="3.2"></circle>' +
                           '<circle cx="17" cy="17" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + dashOffset.toFixed(1) + '"></circle>' +
                         '</svg>' +
                       '</div>' +

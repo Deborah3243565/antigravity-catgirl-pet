@@ -155,7 +155,11 @@ antigravity-catgirl-pet/
 
 ## 🔖 版本更新记录 (Changelog)
 
-### v1.2.7 (Current)
+### v1.2.8 (Current)
+- 🛡️ **周额度耗尽与 5h 额度联动修复**：在 [`fetchAllHostQuotasFromFiber`](scripts/inject_pet.js) 中识别 Antigravity 官方 `bucket.disabled` 与同组 `weekly <= 0%` 状态，当周额度耗尽时同步将 `5h` 额度标记为受限，避免全模型额度弹窗、悬浮 HUD 及底部胶囊误显示绿色 `100%`（改为红色 `0% (受周额度限制)` / `周 0%` / `周额度耗尽`）；
+- 🎨 **全模型额度弹窗浅色主题适配**：将 `renderQuotasTab` 中写死的深色字色（`#e2e8f0` / `#94a3b8`）与进度环轨道色改为主题 CSS 变量（`var(--cg-text)` / `var(--cg-text-muted)` / `var(--cg-track-bg)`），修复浅色主题下配额标签几乎不可读的问题。
+
+### v1.2.7
 - 📏 **按模型动态适配 512K 上下文上限**：依据 Antigravity 运行时模型检查点配额，新增 [`_get_model_context_limit`](sidecars/pet-widget/server.py) 与 `resolveModelContextLimit`，为 **Gemini 4 全系**（`Hydrogen` / `Neon` / `Argon` / `Carbon` / `Orchestrator`）自动匹配 **`512K tok`（`512,000`）** 上下文上限与百分比计算，其余模型按各自上限（`256K` / `128K` / `80K` / `64K`）自适应；
 - ⚡ **切换模型即时重算与限额展示**：前端将输入框实时选中的模型传入 `/api/stats?model=...`，悬浮 HUD 与底部胶囊 Tooltip 动态显示 `当前用量 / 模型上限`（如 `153.7K / 512K tok`），切换模型后无需等待下一轮回复即可即时刷新百分比与自动压缩基准。
 
