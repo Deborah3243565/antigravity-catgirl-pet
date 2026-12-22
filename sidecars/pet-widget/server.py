@@ -164,14 +164,16 @@ def poll_running_tasks():
         _task_tracker["last_poll"] = now_ts
         return list(new_running_map.values())
 
-_MODEL_TAIL_RE = re.compile(rb'(?:Gemini [0-9][^\x00-\x1f"]{2,35}|Claude [^\x00-\x1f"]{2,35}|GPT[^\x00-\x1f"]{2,35}|Orchestrator[^\x00-\x1f"]{0,35})')
+_MODEL_TAIL_RE = re.compile(rb'(?:Gemini [A-Za-z0-9][^\x00-\x1f"]{2,35}|Claude [^\x00-\x1f"]{2,35}|GPT[^\x00-\x1f"]{2,35}|Orchestrator[^\x00-\x1f"]{0,35})')
 _STEP_IDX_RE = re.compile(rb'last_step_index[^\d]{1,10}(\d+)')
 
 def _get_model_context_limit(model_name):
     """根据 Antigravity 模型检查点配额返回有效上下文上限 (tokens, 显示文本)。"""
     m = (model_name or "").lower()
-    if any(k in m for k in ("gemini 4", "gemini-4", "hydrogen", "neon", "argon", "carbon", "orchestrator")):
+    if any(k in m for k in ("gemini 4", "gemini-4", "hydrogen", "neon", "argon", "carbon", "helium", "orchestrator")):
         return 512000, "512K tok"
+    if "nano banana" in m:
+        return 131072, "128K tok"
     if "image" in m:
         return 65536, "64K tok"
     if "gemini 3.8" in m or "gemini-3.8" in m:
@@ -220,6 +222,87 @@ def _load_conv_step_models(cid, keep_tier=False):
     except Exception:
         pass
     return step_models
+
+def _pb_read_varint(buf, i):
+    shift = 0
+    val = 0
+    n = len(buf)
+    while i < n:
+        b = buf[i]
+        i += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, i
+        shift += 7
+    return val, i
+
+def _pb_parse_fields(buf):
+    out = {}
+    i = 0
+    n = len(buf)
+    while i < n:
+        tag, i = _pb_read_varint(buf, i)
+        fn, wt = tag >> 3, tag & 7
+        if wt == 0:
+            v, i = _pb_read_varint(buf, i)
+        elif wt == 2:
+            ln, i = _pb_read_varint(buf, i)
+            v = buf[i:i + ln]
+            i += ln
+        elif wt == 1:
+            v = buf[i:i + 8]
+            i += 8
+        elif wt == 5:
+            v = buf[i:i + 4]
+            i += 4
+        else:
+            break
+        out.setdefault(fn, []).append(v)
+    return out
+
+def _pb_parse_ts(b):
+    p = _pb_parse_fields(b)
+    return p.get(1, [0])[0] + p.get(2, [0])[0] / 1e9
+
+def _load_conv_tps(cid):
+    if not cid or cid == "none":
+        return None
+    conv_dir = os.path.join(os.environ.get("USERPROFILE", ""), ".gemini", "antigravity", "conversations")
+    dbp = os.path.join(conv_dir, cid + ".db")
+    if not os.path.isfile(dbp):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=1.5)
+        rows = conn.execute(
+            "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 20"
+        ).fetchall()
+        conn.close()
+        samples = []
+        all_samples = []
+        for (meta,) in rows:
+            if not meta:
+                continue
+            if isinstance(meta, str):
+                meta = meta.encode("latin1", errors="ignore")
+            p = _pb_parse_fields(meta)
+            t_start = _pb_parse_ts(p[1][0]) if 1 in p else None
+            t_end = _pb_parse_ts(p[7][0]) if 7 in p else (_pb_parse_ts(p[8][0]) if 8 in p else None)
+            usage = _pb_parse_fields(p[9][0]) if 9 in p else {}
+            out = usage.get(3, [0])[0]
+            if t_start and t_end and out and out > 0:
+                dt = t_end - t_start
+                if 0.2 <= dt <= 300.0:
+                    tps = out / dt
+                    if 0.5 <= tps <= 800.0:
+                        all_samples.append(tps)
+                        if out >= 20:
+                            samples.append(tps)
+        chosen = samples or all_samples
+        if chosen:
+            return f"{round(statistics.median(chosen), 1)} tok/s"
+    except Exception:
+        pass
+    return None
 
 def get_analytics_data(force=False):
     now_ts = time.time()
@@ -432,27 +515,49 @@ def get_native_stats(override_pct=None, conversation_id=None, active_model=None)
                             except Exception:
                                 pass
                 ctx_pct = min(100, max(1, round(ctx_tokens / ctx_limit_tokens * 100))) if ctx_tokens > 0 else 0
-                # 基于最近有效步骤的 output_tokens 与时间差，过滤整秒取整(dt<2s)及异常尖峰后取中位速率
-                prev_ts = None
-                step_tps_samples = []
-                for line in tail_lines:
+                # 优先从对话 SQLite metadata 提取每步精准起止耗时，支持单次请求与极小数据量秒级展示
+                db_tps = _load_conv_tps(target_cid)
+                if db_tps:
+                    real_tps = db_tps
+                else:
+                    # 兜底：使用当前步到下一步时间戳（或文件修改时间）估算生成耗时
+                    parsed_tail = []
+                    for line in tail_lines:
+                        try:
+                            d = json.loads(line)
+                            ca = d.get("created_at")
+                            ts = datetime.fromisoformat(ca.replace("Z", "+00:00")).timestamp() if ca else None
+                            parsed_tail.append((d, ts))
+                        except Exception:
+                            pass
+                    step_tps_samples = []
+                    all_tps_samples = []
+                    file_mtime = None
                     try:
-                        d = json.loads(line)
-                        ca = d.get("created_at")
-                        ts = datetime.fromisoformat(ca.replace("Z", "+00:00")).timestamp() if ca else None
-                        out_tok = d.get("output_tokens")
-                        if d.get("type") == "PLANNER_RESPONSE" and out_tok and prev_ts and ts:
-                            dt = ts - prev_ts
-                            if 2.0 <= dt <= 120.0:
-                                step_tps = out_tok / dt
-                                if 1.0 <= step_tps <= 350.0:
-                                    step_tps_samples.append(step_tps)
-                        if ts:
-                            prev_ts = ts
+                        file_mtime = os.path.getmtime(target_transcript)
                     except Exception:
                         pass
-                if step_tps_samples:
-                    real_tps = f"{round(statistics.median(step_tps_samples), 1)} tok/s"
+                    for i, (d, ts) in enumerate(parsed_tail):
+                        out_tok = d.get("output_tokens")
+                        if d.get("type") == "PLANNER_RESPONSE" and out_tok and ts:
+                            next_ts = None
+                            for j in range(i + 1, len(parsed_tail)):
+                                if parsed_tail[j][1]:
+                                    next_ts = parsed_tail[j][1]
+                                    break
+                            if not next_ts and file_mtime and file_mtime > ts:
+                                next_ts = file_mtime
+                            if next_ts:
+                                dt = next_ts - ts
+                                if 0.5 <= dt <= 300.0:
+                                    step_tps = out_tok / dt
+                                    if 0.5 <= step_tps <= 800.0:
+                                        all_tps_samples.append(step_tps)
+                                        if out_tok >= 20:
+                                            step_tps_samples.append(step_tps)
+                    chosen_samples = step_tps_samples or all_tps_samples
+                    if chosen_samples:
+                        real_tps = f"{round(statistics.median(chosen_samples), 1)} tok/s"
             except Exception:
                 pass
 

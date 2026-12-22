@@ -155,7 +155,12 @@ antigravity-catgirl-pet/
 
 ## 🔖 版本更新记录 (Changelog)
 
-### v1.2.8 (Current)
+### v1.2.9 (Current)
+- 📊 **直连官方 `Context Window` 与全模型分层展示**：新增 `readHostContextWindowFromFiber` 直接读取 Antigravity 官方 `[data-testid="context-usage-indicator"]` 指示器实时数据（覆盖 `Gemini Neon / Helium / Hydrogen / Carbon`、`Orchestrator`、`Claude 5.5`、`Nano Banana 3` 等全部模型）；悬浮 HUD 升级为双段进度条与「指令与工具 / 对话内容 / 剩余可用」明细，底部胶囊 Tooltip 同步显示分项数值，并兼容 `/compact` 后待同步状态防二次误触发；
+- ⚡ **单次请求与极小数据量生成速率修复**：[server.py](sidecars/pet-widget/server.py) 新增 `_load_conv_tps` 直接从对话 SQLite `steps.metadata` protobuf 读取精准起止耗时与 `output_tokens`（仅 1 次请求也可显示真实 `tok/s`），兜底时间戳估算同步修复，并修复前端无速率时误拼 `-- tok/s` 的问题；
+- 🧹 **新版模型名识别与后缀清洗**：放宽 `server.py` 的 `_MODEL_TAIL_RE` 以兼容去掉版本号的新模型名，补充 `Helium`（`512K`）/ `Nano Banana`（`128K`）识别，并清洗宿主按钮 `aria-label` 中新增的 `. Applies to /btw and messages sent after this turn` 冗余提示。
+
+### v1.2.8
 - 🛡️ **周额度耗尽与 5h 额度联动修复**：在 [`fetchAllHostQuotasFromFiber`](scripts/inject_pet.js) 中识别 Antigravity 官方 `bucket.disabled` 与同组 `weekly <= 0%` 状态，当周额度耗尽时同步将 `5h` 额度标记为受限，避免全模型额度弹窗、悬浮 HUD 及底部胶囊误显示绿色 `100%`（改为红色 `0% (受周额度限制)` / `周 0%` / `周额度耗尽`）；
 - 🎨 **全模型额度弹窗浅色主题适配**：将 `renderQuotasTab` 中写死的深色字色（`#e2e8f0` / `#94a3b8`）与进度环轨道色改为主题 CSS 变量（`var(--cg-text)` / `var(--cg-text-muted)` / `var(--cg-track-bg)`），修复浅色主题下配额标签几乎不可读的问题。
 

@@ -1075,6 +1075,48 @@ async function main() {
               .hud-fill-ctx {
                 background: #38bdf8;
               }
+              .hud-track-segmented {
+                display: flex;
+                gap: 1px;
+              }
+              .hud-fill-ctx-instr {
+                background: var(--cg-text-muted);
+                border-radius: 2px 0 0 2px;
+                flex-shrink: 0;
+              }
+              .hud-ctx-breakdown {
+                margin-top: 6px;
+                padding-top: 6px;
+                border-top: 1px dashed var(--cg-border-subtle);
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+              }
+              .hud-ctx-bk-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                font-size: 10px;
+                line-height: 1.3;
+              }
+              .hud-ctx-bk-label {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                color: var(--cg-text-dim);
+              }
+              .hud-ctx-bk-dot {
+                width: 6px;
+                height: 6px;
+                border-radius: 50%;
+                flex-shrink: 0;
+              }
+              .hud-ctx-bk-val {
+                color: var(--cg-text-muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-variant-numeric: tabular-nums;
+                font-feature-settings: "tnum";
+              }
               .hud-timer-row {
                 display: flex;
                 justify-content: space-between;
@@ -2387,12 +2429,27 @@ async function main() {
                     </div>
                     <span class="hud-badge" id="live-hud-ctx-badge">0% 已用</span>
                   </div>
-                  <div class="hud-track">
+                  <div class="hud-track hud-track-segmented">
+                    <div class="hud-fill hud-fill-ctx-instr" id="live-hud-ctx-bar-instr" style="width: 0%;"></div>
                     <div class="hud-fill hud-fill-ctx" id="live-hud-ctx-bar" style="width: 0%;"></div>
                   </div>
                   <div class="hud-timer-row">
                     <span id="live-hud-ctx-tokens">-- / 512K tok</span>
                     <span id="live-hud-ctx-hint" style="color: #4cc38a; font-size: 10px;">上下文正常</span>
+                  </div>
+                  <div id="live-hud-ctx-breakdown" class="hud-ctx-breakdown" style="display: none;">
+                    <div class="hud-ctx-bk-row">
+                      <span class="hud-ctx-bk-label"><span class="hud-ctx-bk-dot" style="background: var(--cg-text-muted);"></span>指令与工具</span>
+                      <span class="hud-ctx-bk-val" id="live-hud-ctx-instr">--</span>
+                    </div>
+                    <div class="hud-ctx-bk-row">
+                      <span class="hud-ctx-bk-label"><span class="hud-ctx-bk-dot" id="live-hud-ctx-conv-dot" style="background: #38bdf8;"></span>对话内容</span>
+                      <span class="hud-ctx-bk-val" id="live-hud-ctx-conv">--</span>
+                    </div>
+                    <div class="hud-ctx-bk-row">
+                      <span class="hud-ctx-bk-label"><span class="hud-ctx-bk-dot" style="border: 1px solid var(--cg-text-dim); background: transparent; box-sizing: border-box;"></span>剩余可用</span>
+                      <span class="hud-ctx-bk-val" id="live-hud-ctx-free">--</span>
+                    </div>
                   </div>
                 </div>
                 <div class="hud-section">
@@ -5040,6 +5097,8 @@ async function main() {
                   .replace(/^选择模型[^:：]*[:：][ \t]*/i, '')
                   .replace(/^Model:[ \t]*/i, '')
                   .replace(/,[ \t]*Model cannot be changed.*$/i, '')
+                  .replace(/[.]?[ \t]*Applies to [/]btw.*$/i, '')
+                  .replace(/[.]?[ \t]*Applies to messages sent.*$/i, '')
                   .trim();
 
                 // 优先从 Antigravity 宿主底部输入框旁的模型选择按钮（带有 aria-label="Select model, current: ..."）提取
@@ -5069,6 +5128,8 @@ async function main() {
                     txt.indexOf('Gemini') !== -1 ||
                     txt.indexOf('Neon') !== -1 ||
                     txt.indexOf('Carbon') !== -1 ||
+                    txt.indexOf('Helium') !== -1 ||
+                    txt.indexOf('Banana') !== -1 ||
                     txt.indexOf('Orchestrator') !== -1 ||
                     txt.indexOf('Hydrogen') !== -1 ||
                     txt.indexOf('Flash') !== -1 ||
@@ -5140,10 +5201,11 @@ async function main() {
                 m.indexOf('gemini 4') !== -1 || m.indexOf('gemini-4') !== -1 ||
                 m.indexOf('hydrogen') !== -1 || m.indexOf('neon') !== -1 ||
                 m.indexOf('argon') !== -1 || m.indexOf('carbon') !== -1 ||
-                m.indexOf('orchestrator') !== -1
+                m.indexOf('helium') !== -1 || m.indexOf('orchestrator') !== -1
               ) {
                 return '512K tok';
               }
+              if (m.indexOf('nano banana') !== -1) return '128K tok';
               if (m.indexOf('image') !== -1) return '64K tok';
               if (m.indexOf('gemini 3.8') !== -1 || m.indexOf('gemini-3.8') !== -1) return '256K tok';
               if (m.indexOf('gemini 3') !== -1 || m.indexOf('gemini-3') !== -1 || m.indexOf('flash lite') !== -1 || m.indexOf('flash-lite') !== -1) {
@@ -5151,6 +5213,151 @@ async function main() {
               }
               if (m.indexOf('gpt-oss') !== -1 || m.indexOf('gpt oss') !== -1) return '80K tok';
               return '256K tok';
+            }
+
+            // 对齐官方 H8d/I8d Token 格式化规则
+            function formatOfficialTokenCount(n) {
+              const val = Number(n);
+              if (!Number.isFinite(val) || val < 0) return '--';
+              if (val < 1000) return String(Math.round(val));
+              const fmtTrim = (s) => (s.endsWith('.0') ? s.slice(0, -2) : s);
+              if (val < 1000000) return fmtTrim((val / 1000).toFixed(1)) + 'K';
+              return fmtTrim((val / 1000000).toFixed(1)) + 'M';
+            }
+
+            // 直接从 Antigravity 官方 [data-testid="context-usage-indicator"] React Fiber 提取全模型实时上下文占用
+            function readHostContextWindowFromFiber(activeConvId) {
+              try {
+                const btns = Array.from(document.querySelectorAll('[data-testid="context-usage-indicator"]'));
+                const candidates = [];
+
+                const findSummaryInNode = (node, depth) => {
+                  if (!node || typeof node !== 'object' || depth > 8) return null;
+                  if (typeof node.usedTokens === 'number' && typeof node.maxTokens === 'number' && node.maxTokens > 0) {
+                    return node;
+                  }
+                  if (Array.isArray(node)) {
+                    for (let i = 0; i < node.length; i++) {
+                      const hit = findSummaryInNode(node[i], depth + 1);
+                      if (hit) return hit;
+                    }
+                    return null;
+                  }
+                  if (node.summary) {
+                    const hit = findSummaryInNode(node.summary, depth + 1);
+                    if (hit) return hit;
+                  }
+                  if (node.props) {
+                    const hit = findSummaryInNode(node.props, depth + 1);
+                    if (hit) return hit;
+                  }
+                  if (node.children) {
+                    const hit = findSummaryInNode(node.children, depth + 1);
+                    if (hit) return hit;
+                  }
+                  return null;
+                };
+
+                for (let bIdx = 0; bIdx < btns.length; bIdx++) {
+                  const btn = btns[bIdx];
+                  const rect = btn.getBoundingClientRect();
+                  if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+
+                  const rk = Object.keys(btn).find(k => k.startsWith('__reactFiber$'));
+                  let convId = '';
+                  let summary = null;
+
+                  if (rk) {
+                    let f = btn[rk];
+                    let hops = 0;
+                    while (f && hops++ < 25) {
+                      if (typeof f.type === 'function' && f.memoizedProps && ('conversationId' in f.memoizedProps)) {
+                        convId = f.memoizedProps.conversationId || '';
+                        // 1) 优先从子组件 props 中提取官方已计算好的 summary
+                        if (f.child && f.child.memoizedProps) {
+                          summary = findSummaryInNode(f.child.memoizedProps, 0);
+                        }
+                        // 2) 备选：遍历 hooks 链读取 store.getState().contextWindowUsage 按官方 E8d 公式计算
+                        if (!summary) {
+                          let ms = f.memoizedState;
+                          let hi = 0;
+                          while (ms && hi++ < 25) {
+                            const mv = ms.memoizedState;
+                            if (mv && typeof mv === 'object' && typeof mv.getState === 'function') {
+                              const cw = mv.getState()?.contextWindowUsage;
+                              if (cw && cw.estimatedTokensUsed > 0 && cw.maxContextTokens > 0) {
+                                const used = Number(cw.estimatedTokensUsed);
+                                const max = Number(cw.maxContextTokens);
+                                const groups = Array.isArray(cw.tokenGroups) ? cw.tokenGroups : [];
+                                let chatTok = 0;
+                                for (let gi = 0; gi < groups.length; gi++) {
+                                  if (groups[gi] && groups[gi].type === 7) {
+                                    chatTok += Number(groups[gi].numTokens || 0);
+                                  }
+                                }
+                                chatTok = Math.min(chatTok, used);
+                                summary = {
+                                  usedTokens: used,
+                                  maxTokens: max,
+                                  usedFraction: Math.min(1, used / max),
+                                  instructionTokens: used - chatTok,
+                                  conversationTokens: chatTok,
+                                  freeTokens: Math.max(0, max - used),
+                                  compactedSinceLastCall: Boolean(cw.estimatedAfterCompaction)
+                                };
+                                break;
+                              }
+                            }
+                            ms = ms.next;
+                          }
+                        }
+                        break;
+                      }
+                      f = f.return;
+                    }
+                  }
+
+                  if (summary && summary.maxTokens > 0) {
+                    candidates.push({
+                      conversationId: convId,
+                      usedTokens: summary.usedTokens,
+                      maxTokens: summary.maxTokens,
+                      usedFraction: typeof summary.usedFraction === 'number'
+                        ? Math.min(1, Math.max(0, summary.usedFraction))
+                        : Math.min(1, Math.max(0, summary.usedTokens / summary.maxTokens)),
+                      instructionTokens: Math.max(0, Number(summary.instructionTokens || 0)),
+                      conversationTokens: Math.max(0, Number(summary.conversationTokens || 0)),
+                      freeTokens: Math.max(0, Number(summary.freeTokens != null ? summary.freeTokens : (summary.maxTokens - summary.usedTokens))),
+                      compactedSinceLastCall: Boolean(summary.compactedSinceLastCall),
+                      partial: false
+                    });
+                    continue;
+                  }
+
+                  // 3) 兜底：从 aria-label 解析百分比
+                  const aria = btn.getAttribute('aria-label') || '';
+                  const mPct = aria.match(/([0-9]+)%/);
+                  if (mPct) {
+                    const p = parseInt(mPct[1], 10);
+                    if (!isNaN(p) && p >= 0 && p <= 100) {
+                      candidates.push({
+                        conversationId: convId,
+                        pct: p,
+                        partial: true
+                      });
+                    }
+                  }
+                }
+
+                if (!candidates.length) return null;
+                if (activeConvId && activeConvId !== 'none') {
+                  const exact = candidates.find(c => c.conversationId === activeConvId);
+                  if (exact) return exact;
+                }
+                return candidates[0];
+              } catch (e) {
+                return null;
+              }
             }
 
             function parseDescCountdown(desc) {
@@ -5452,7 +5659,10 @@ async function main() {
 
               const pillEl = document.getElementById('live-catgirl-token-pill');
               if (pillEl) {
-                pillEl.title = "当前实时模型: " + activeModel + " | 上下文: " + ctxDisplayWithLimit + " (" + ctxPct + "% 已用) | 本对话累计: " + (data.convTotal || '--') + " | [" + quotaGroup + "] 5小时: " + data.fiveBalance + " · 周: " + data.weekBalance + " (点击展开完整看板)";
+                const bkTip = (data.ctxBreakdown && data.ctxBreakdown.maxTokens > 0)
+                  ? (' · 指令 ' + formatOfficialTokenCount(data.ctxBreakdown.instructionTokens) + ' · 对话 ' + formatOfficialTokenCount(data.ctxBreakdown.conversationTokens) + ' · 剩余 ' + formatOfficialTokenCount(data.ctxBreakdown.freeTokens))
+                  : '';
+                pillEl.title = "当前实时模型: " + activeModel + " | 上下文: " + ctxDisplayWithLimit + " (" + ctxPct + "% 已用" + bkTip + ") | 本对话累计: " + (data.convTotal || '--') + " | [" + quotaGroup + "] 5小时: " + data.fiveBalance + " · 周: " + data.weekBalance + " (点击展开完整看板)";
               }
 
               const hudFiveVal = document.getElementById('live-hud-five-val');
@@ -5462,9 +5672,15 @@ async function main() {
               const hudWeekBar = document.getElementById('live-hud-week-bar');
               const hudWeekTime = document.getElementById('live-hud-week-time');
               const hudCtxBadge = document.getElementById('live-hud-ctx-badge');
+              const hudCtxBarInstr = document.getElementById('live-hud-ctx-bar-instr');
               const hudCtxBar = document.getElementById('live-hud-ctx-bar');
               const hudCtxTokens = document.getElementById('live-hud-ctx-tokens');
               const hudCtxHint = document.getElementById('live-hud-ctx-hint');
+              const hudCtxBkWrap = document.getElementById('live-hud-ctx-breakdown');
+              const hudCtxInstr = document.getElementById('live-hud-ctx-instr');
+              const hudCtxConv = document.getElementById('live-hud-ctx-conv');
+              const hudCtxConvDot = document.getElementById('live-hud-ctx-conv-dot');
+              const hudCtxFree = document.getElementById('live-hud-ctx-free');
               const hudTodayVal = document.getElementById('live-hud-today-val');
               const hudMonthVal = document.getElementById('live-hud-month-val');
               const hudTpsVal = document.getElementById('live-hud-tps-val');
@@ -5510,17 +5726,45 @@ async function main() {
               }
               if (hudWeekTime) hudWeekTime.textContent = data.weekCountdown;
 
+              const ctxBarColor = ctxPct >= 80 ? '#e5484d' : (ctxPct >= 60 ? '#e5a93c' : '#38bdf8');
               if (hudCtxBadge) hudCtxBadge.textContent = ctxPct + '% 已用';
-              if (hudCtxBar) {
-                hudCtxBar.style.width = ctxPct + '%';
-                if (ctxPct >= 80) hudCtxBar.style.background = '#e5484d';
-                else if (ctxPct >= 60) hudCtxBar.style.background = '#e5a93c';
-                else hudCtxBar.style.background = '#38bdf8';
+              if (data.ctxBreakdown && data.ctxBreakdown.maxTokens > 0) {
+                const bk = data.ctxBreakdown;
+                const instrPct = Math.min(100, (bk.instructionTokens / bk.maxTokens) * 100);
+                const convPct = Math.min(100 - instrPct, (bk.conversationTokens / bk.maxTokens) * 100);
+                if (hudCtxBarInstr) {
+                  hudCtxBarInstr.style.width = instrPct.toFixed(2) + '%';
+                  hudCtxBarInstr.style.display = instrPct > 0 ? 'block' : 'none';
+                }
+                if (hudCtxBar) {
+                  hudCtxBar.style.width = convPct.toFixed(2) + '%';
+                  hudCtxBar.style.background = ctxBarColor;
+                  hudCtxBar.style.borderRadius = instrPct > 0 ? '0 2px 2px 0' : '2px';
+                }
+                if (hudCtxBkWrap) hudCtxBkWrap.style.display = 'flex';
+                if (hudCtxInstr) hudCtxInstr.textContent = formatOfficialTokenCount(bk.instructionTokens);
+                if (hudCtxConv) hudCtxConv.textContent = formatOfficialTokenCount(bk.conversationTokens);
+                if (hudCtxConvDot) hudCtxConvDot.style.background = ctxBarColor;
+                if (hudCtxFree) hudCtxFree.textContent = formatOfficialTokenCount(bk.freeTokens);
+              } else {
+                if (hudCtxBarInstr) {
+                  hudCtxBarInstr.style.width = '0%';
+                  hudCtxBarInstr.style.display = 'none';
+                }
+                if (hudCtxBar) {
+                  hudCtxBar.style.width = ctxPct + '%';
+                  hudCtxBar.style.background = ctxBarColor;
+                  hudCtxBar.style.borderRadius = '2px';
+                }
+                if (hudCtxBkWrap) hudCtxBkWrap.style.display = 'none';
               }
               if (hudCtxTokens) hudCtxTokens.textContent = ctxDisplayWithLimit;
 
               if (hudCtxHint) {
-                if (ctxPct >= 80) {
+                if (data.compactedPending) {
+                  hudCtxHint.textContent = '刚完成 /compact，下轮同步官方明细';
+                  hudCtxHint.style.color = '#4cc38a';
+                } else if (ctxPct >= 80) {
                   hudCtxHint.textContent = '上下文达到 80%，建议执行 /compact';
                   hudCtxHint.style.color = '#e5484d';
                 } else if (ctxPct >= 60) {
@@ -5663,6 +5907,12 @@ async function main() {
                 }
 
                 let liveHostPct = null;
+                const hostCtx = readHostContextWindowFromFiber(activeConvId);
+                const officialHostPct = (hostCtx && !hostCtx.compactedSinceLastCall)
+                  ? (typeof hostCtx.usedFraction === 'number'
+                      ? Math.round(hostCtx.usedFraction * 100)
+                      : (typeof hostCtx.pct === 'number' ? hostCtx.pct : null))
+                  : null;
                 if (shadow) {
                   const rawShadowPct = (shadow.getElementById('context-percent')?.textContent || '').trim();
                   if (rawShadowPct && rawShadowPct !== '—') {
@@ -5672,6 +5922,9 @@ async function main() {
                     const sumMatch = (shadow.getElementById('context-summary')?.textContent || '').match(/([0-9]+)%/);
                     if (sumMatch) liveHostPct = parseInt(sumMatch[1], 10);
                   }
+                }
+                if (liveHostPct === null && officialHostPct !== null && officialHostPct > 0) {
+                  liveHostPct = officialHostPct;
                 }
 
                 try {
@@ -5759,12 +6012,16 @@ async function main() {
                 // 5. 读取上下文与历史汇总指标
                 let today = stats?.today || '0';
                 let month = stats?.month || '0';
-                let tps = stats?.tps ? (String(stats.tps).includes('tok/s') ? stats.tps : stats.tps + ' tok/s') : '--';
+                const rawTps = stats?.tps ? String(stats.tps).trim() : '';
+                let tps = (rawTps && rawTps !== '--' && rawTps !== '—') ? (rawTps.includes('tok/s') ? rawTps : rawTps + ' tok/s') : '--';
                 let cacheRate = stats?.cacheRate || '--';
                 let convTotal = stats?.convTotal || '0 tok';
                 let convRequests = Number(stats?.convRequests || 0);
                 let ctxTokens = stats?.contextTokens ? stats.contextTokens + ' tok' : '--';
                 let ctxPct = stats?.contextPercent || 0;
+                let ctxLimitLabel = stats?.contextLimit || resolveModelContextLimit(activeModel);
+                let ctxBreakdown = null;
+                let compactedPending = false;
 
                 if (shadow) {
                   const getText = (id) => shadow.getElementById(id)?.textContent?.trim() || '';
@@ -5784,6 +6041,25 @@ async function main() {
                     const match = (getText('context-summary') || '').match(/([0-9]+)%/);
                     if (match) ctxPct = parseInt(match[1], 10);
                   }
+                }
+
+                // 优先采用 Antigravity 官方 Context Window 指示器的实时全模型权威数据
+                if (hostCtx && !hostCtx.partial && hostCtx.usedTokens > 0 && hostCtx.maxTokens > 0 && !hostCtx.compactedSinceLastCall) {
+                  ctxTokens = formatOfficialTokenCount(hostCtx.usedTokens) + ' tok';
+                  ctxPct = Math.round(hostCtx.usedFraction * 100);
+                  ctxLimitLabel = formatOfficialTokenCount(hostCtx.maxTokens) + ' tok';
+                  ctxBreakdown = {
+                    instructionTokens: hostCtx.instructionTokens,
+                    conversationTokens: hostCtx.conversationTokens,
+                    freeTokens: hostCtx.freeTokens,
+                    maxTokens: hostCtx.maxTokens
+                  };
+                } else if (hostCtx && !hostCtx.partial && hostCtx.maxTokens > 0 && hostCtx.compactedSinceLastCall) {
+                  // 刚执行完 /compact 且尚未发起下一轮模型调用：保留 Sidecar CHECKPOINT 刷新值，避免误触发二次压缩
+                  ctxLimitLabel = formatOfficialTokenCount(hostCtx.maxTokens) + ' tok';
+                  compactedPending = true;
+                } else if (hostCtx && hostCtx.partial && typeof hostCtx.pct === 'number') {
+                  ctxPct = hostCtx.pct;
                 }
 
                 window.__catgirl_current_ctx_pct = ctxPct;
@@ -5807,7 +6083,9 @@ async function main() {
                   convTotal,
                   convRequests,
                   contextTokens: ctxTokens,
-                  contextLimit: stats?.contextLimit || resolveModelContextLimit(activeModel)
+                  contextLimit: ctxLimitLabel,
+                  ctxBreakdown,
+                  compactedPending
                 });
 
                 if (stats) applyAutoPoseFromStats(stats, ctxPct);
